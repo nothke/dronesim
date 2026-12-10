@@ -2,19 +2,19 @@
     .name = .dronesim,
     .version = "0.0.0",
     .fingerprint = 0x48a7d8ba9ed01ae5,
-    .minimum_zig_version = "0.16.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .sokol = .{
-            .url = "git+https://github.com/floooh/sokol-zig.git#f9b2aa8fc0b0e78c946299e7b418fd04a9ef3559",
-            .hash = "sokol-0.1.0-pb1HK4RrNwA1QTln_ZtLaEBne8Dn6zgZH4UVA45cGdnM",
+            .url = "git+https://github.com/floooh/sokol-zig.git#f214f24cd47ea85fa145396f88bede68faf576e9",
+            .hash = "sokol-0.1.0-pb1HK2NTRADQpUxzagpDvXm0naXWFFnIpfdmMlC-Bq-1",
         },
         .zphysics = .{
-            .url = "git+https://github.com/Fahien/zphysics.git#eca0403fce974b445224cb6ebf9f563d036a6669",
-            .hash = "zphysics-0.2.0-dev-nZDEANfjQgAYG-Xv1J55-XbIrsJmwbaqaD_pMdgqySNN",
+            .url = "git+https://github.com/Fahien/zphysics.git#9797d7bd08e4341410104876eb1896a71714277d",
+            .hash = "zphysics-0.2.0-dev-nZDEANvfQgD04nOPqL9KMokfgjzs_wPtHpoLscZScaOa",
         },
         .cimgui = .{
-            .url = "git+https://github.com/floooh/dcimgui.git#3c2b41a9333b1195e2c2f8ce6a2d3e50660a73bf",
-            .hash = "cimgui-0.1.0-44ClkR8dmgDqqnfloyLE1bUAtl4zSKTT1wxaHSEC0ikV",
+            .url = "git+https://github.com/floooh/dcimgui.git#461f457600a70a19001c735a513a2bec4c7caae7",
+            .hash = "cimgui-0.1.0-44ClkVBEnAA-LAAR9o0cUrN7CsKHR5hsMj-Byh7sFJLK",
         },
         .libstem_gamepad = .{
             .url = "git+https://github.com/nothke/libstem-gamepad-zig.git#2b0212e386113c080b4c81d0f262241e58540895",

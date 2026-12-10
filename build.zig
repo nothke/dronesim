@@ -26,6 +26,13 @@ pub fn build(b: *std.Build) void {
     const dep_zgltf = b.dependency("zgltf", .{});
     const dep_zigimg = b.dependency("zigimg", .{ .target = target, .optimize = optimize });
 
+    const gamepad_dep = b.dependency("libstem_gamepad", .{ .target = target, .optimize = optimize });
+    const gamepad_c = b.addTranslateC(.{
+        .root_source_file = gamepad_dep.path("source/gamepad/Gamepad.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+
     const exe = b.addExecutable(.{
         .name = "dronesim",
         .root_module = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = target, .optimize = optimize, .imports = &.{
@@ -49,12 +56,15 @@ pub fn build(b: *std.Build) void {
                 .name = "zigimg",
                 .module = dep_zigimg.module("zigimg"),
             },
+            .{
+                .name = "gamepad_c",
+                .module = gamepad_c.createModule(),
+            },
         } }),
     });
 
     exe.root_module.linkLibrary(dep_zphysics.artifact("joltc"));
 
-    const gamepad_dep = b.dependency("libstem_gamepad", .{ .target = target, .optimize = optimize });
     exe.root_module.linkLibrary(gamepad_dep.artifact("stem_gamepad"));
 
     b.installArtifact(exe);
@@ -66,9 +76,7 @@ pub fn build(b: *std.Build) void {
 
     run_cmd.step.dependOn(b.getInstallStep());
 
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
-    }
+    run_cmd.addPassthruArgs();
 
     const exe_tests = b.addTest(.{
         .root_module = exe.root_module,

@@ -30,9 +30,7 @@ const Node = asset.Node;
 const MeshData = asset.MeshData;
 const Material = asset.Material;
 
-const c = @cImport({
-    @cInclude("Gamepad.h");
-});
+const c = @import("gamepad_c");
 
 const max_cubes = 1024;
 const max_bodies = 10240;
@@ -179,16 +177,12 @@ fn initSystems() !void {
             .image = sg.makeImage(.{
                 .width = 4,
                 .height = 4,
-                .data = init: {
-                    var data = sg.ImageData{};
-                    data.mip_levels[0] = sg.asRange(&[4 * 4]u32{
-                        0xFFFFFFFF, 0x00000000, 0xFFFFFFFF, 0x00000000,
-                        0x00000000, 0xFFFFFFFF, 0x00000000, 0xFFFFFFFF,
-                        0xFFFFFFFF, 0x00000000, 0xFFFFFFFF, 0x00000000,
-                        0x00000000, 0xFFFFFFFF, 0x00000000, 0xFFFFFFFF,
-                    });
-                    break :init data;
-                },
+                .data = sg.asRange(&[4 * 4]u32{
+                    0xFFFFFFFF, 0x00000000, 0xFFFFFFFF, 0x00000000,
+                    0x00000000, 0xFFFFFFFF, 0x00000000, 0xFFFFFFFF,
+                    0xFFFFFFFF, 0x00000000, 0xFFFFFFFF, 0x00000000,
+                    0x00000000, 0xFFFFFFFF, 0x00000000, 0xFFFFFFFF,
+                }),
             }),
         },
     });
@@ -198,11 +192,7 @@ fn initSystems() !void {
             .image = sg.makeImage(.{
                 .width = 1,
                 .height = 1,
-                .data = init: {
-                    var data = sg.ImageData{};
-                    data.mip_levels[0] = sg.asRange(&[_]u32{0xFFFFFFFF});
-                    break :init data;
-                },
+                .data = sg.asRange(&[_]u32{0xFFFFFFFF}),
             }),
         },
     });
@@ -513,6 +503,38 @@ export fn frame() void {
 
     // vs params
 
+    {
+        // #GUI
+        var b = true;
+        ig.igSetNextWindowSize(.{ .x = 300, .y = 0 }, 0);
+        _ = ig.igBegin("window", &b, 0);
+        defer ig.igEnd();
+
+        ig.igText("speed kmh: %.2f", speedKmH);
+        ig.igText("vert speed kmh: %.2f", vertical_speed_kmh);
+
+        _ = ig.igCheckbox("use gamepad", &state.useGamepad);
+
+        var strbuf = std.mem.zeroes([64]u8);
+        if (state.attachedGamepad) |gpad| {
+            ig.igText("Device: %s", gpad.description);
+
+            for (0..gpad.numAxes) |i| {
+                var axisValue = gpad.axisStates[i];
+                const axisName = std.fmt.bufPrintSentinel(&strbuf, "axis {}", .{i}, 0) catch unreachable;
+                _ = ig.igSliderFloat(axisName.ptr, &axisValue, -1, 1);
+            }
+        }
+
+        ig.igText("Inputs:");
+        _ = ig.igSliderFloat("roll", &rollAccel, -1, 1);
+        _ = ig.igSliderFloat("pitch", &pitchAccel, -1, 1);
+        _ = ig.igSliderFloat("yaw", &yawAccel, -1, 1);
+        _ = ig.igSliderFloat("throttle", &yAccel, 0, 1);
+    }
+
+    simgui.flush();
+
     // rendering #RENDER #DRAW
     sg.beginPass(.{ .action = state.pass_action, .swapchain = sglue.swapchain() });
     sg.applyPipeline(state.pip);
@@ -561,37 +583,7 @@ export fn frame() void {
     //     drawCube(&vp, cube.pos, cube.size);
     // }
 
-    {
-        // #GUI
-        var b = true;
-        ig.igSetNextWindowSize(.{ .x = 300, .y = 0 }, 0);
-        _ = ig.igBegin("window", &b, 0);
-        defer ig.igEnd();
-
-        ig.igText("speed kmh: %.2f", speedKmH);
-        ig.igText("vert speed kmh: %.2f", vertical_speed_kmh);
-
-        _ = ig.igCheckbox("use gamepad", &state.useGamepad);
-
-        var strbuf = std.mem.zeroes([64]u8);
-        if (state.attachedGamepad) |gpad| {
-            ig.igText("Device: %s", gpad.description);
-
-            for (0..gpad.numAxes) |i| {
-                var axisValue = gpad.axisStates[i];
-                const axisName = std.fmt.bufPrintZ(&strbuf, "axis {}", .{i}) catch unreachable;
-                _ = ig.igSliderFloat(axisName.ptr, &axisValue, -1, 1);
-            }
-        }
-
-        ig.igText("Inputs:");
-        _ = ig.igSliderFloat("roll", &rollAccel, -1, 1);
-        _ = ig.igSliderFloat("pitch", &pitchAccel, -1, 1);
-        _ = ig.igSliderFloat("yaw", &yawAccel, -1, 1);
-        _ = ig.igSliderFloat("throttle", &yAccel, 0, 1);
-    }
-
-    simgui.render();
+    simgui.draw();
 
     sg.endPass();
 
@@ -624,12 +616,12 @@ export fn input(event: ?*const sapp.Event) void {
     if (simgui.handleEvent(ev.*))
         return;
 
-    inline for (std.meta.fields(@TypeOf(input_state))) |field| {
-        const key: sapp.Keycode = @field(InputMap, field.name);
+    inline for (@typeInfo(@TypeOf(input_state)).@"struct".field_names) |field_name| {
+        const key: sapp.Keycode = @field(InputMap, field_name);
         if (ev.key_code == key) {
             switch (ev.type) {
-                .KEY_DOWN => @field(input_state, field.name) = true,
-                .KEY_UP => @field(input_state, field.name) = false,
+                .KEY_DOWN => @field(input_state, field_name) = true,
+                .KEY_UP => @field(input_state, field_name) = false,
                 else => {},
             }
         }
@@ -663,7 +655,7 @@ fn find(haystack: []const u8, needle: []const u8) ?usize {
 }
 
 fn processConfigLine(key: []const u8, value: []const u8) !void {
-    const fields = std.meta.fields(AxisBindings);
+    const field_names = @typeInfo(AxisBindings).@"struct".field_names;
 
     if (find(key, "_")) |cati| {
         const category = key[0..cati];
@@ -673,14 +665,14 @@ fn processConfigLine(key: []const u8, value: []const u8) !void {
             if (find(afterCat, "_")) |axisi| {
                 const actionName = afterCat[0..axisi];
 
-                inline for (fields) |field| {
-                    if (eql(actionName, field.name)) {
+                inline for (field_names) |field_name| {
+                    if (eql(actionName, field_name)) {
                         const suffix = afterCat[axisi + 1 ..];
 
                         if (eql(suffix, "id")) {
-                            @field(axisBindings, field.name).id = try std.fmt.parseInt(u8, value, 10);
+                            @field(axisBindings, field_name).id = try std.fmt.parseInt(u8, value, 10);
                         } else if (eql(suffix, "deadzone")) {
-                            @field(axisBindings, field.name).deadzone = try std.fmt.parseFloat(f32, value);
+                            @field(axisBindings, field_name).deadzone = try std.fmt.parseFloat(f32, value);
                         }
                     }
                 }
@@ -695,12 +687,12 @@ fn processConfigLine(key: []const u8, value: []const u8) !void {
                 std.log.err("Bad keycode string for '{s}'. '{s}' key doesn't exist", .{ afterCat, val });
             }
 
-            const inputMapDecls = @typeInfo(InputMap).@"struct".decls;
+            const inputMapDecls = @typeInfo(InputMap).@"struct".decl_names;
 
             var found = false;
-            inline for (inputMapDecls) |decl| {
-                if (eql(decl.name, afterCat)) {
-                    @field(InputMap, decl.name) = keycode;
+            inline for (inputMapDecls) |decl_name| {
+                if (eql(decl_name, afterCat)) {
+                    @field(InputMap, decl_name) = keycode;
                     found = true;
                 }
             }

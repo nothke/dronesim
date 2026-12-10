@@ -50,18 +50,19 @@ pub const EntryReader = struct {
 /// returns length of string
 pub fn saveStruct(strc: anytype, writer: *std.Io.Writer) !usize {
     const start = writer.end;
-    inline for (std.meta.fields(@TypeOf(strc))) |field| {
-        _ = try writer.write(field.name);
+    const strc_info = @typeInfo(@TypeOf(strc)).@"struct";
+    inline for (strc_info.field_names, strc_info.field_types) |field_name, field_type| {
+        _ = try writer.write(field_name);
         _ = try writer.write(" = ");
 
-        const info = @typeInfo(field.type);
+        const info = @typeInfo(field_type);
 
         if (info == .int) {
-            try writer.printIntAny(@field(strc, field.name), 10, .lower, .{});
+            try writer.printIntAny(@field(strc, field_name), 10, .lower, .{});
         } else if (info == .float) {
-            try writer.printFloat(@field(strc, field.name), .{});
+            try writer.printFloat(@field(strc, field_name), .{});
         } else if (info == .pointer and info.pointer.size == .slice) {
-            _ = try writer.write(@field(strc, field.name));
+            _ = try writer.write(@field(strc, field_name));
         } else {
             @compileError("Type not supported");
         }
@@ -81,25 +82,26 @@ pub fn loadStruct(strc: anytype, reader: *std.Io.Reader, allocator: ?std.mem.All
     if (@typeInfo(@TypeOf(strc)) != .pointer or @typeInfo(@TypeOf(strc.*)) != .@"struct")
         @compileError("Struct must be a pointer to a mutable struct");
 
-    if (@typeInfo(@TypeOf(strc)).pointer.is_const)
+    if (@typeInfo(@TypeOf(strc)).pointer.attrs.@"const")
         @compileError("Struct must be mutable");
 
     while (iter.next()) |entry| {
-        inline for (std.meta.fields(@TypeOf(strc.*))) |field| {
-            if (std.mem.eql(u8, field.name, entry.key)) {
-                const info = @typeInfo(field.type);
+        const strc_info = @typeInfo(@TypeOf(strc.*)).@"struct";
+        inline for (strc_info.field_names, strc_info.field_types) |field_name, field_type| {
+            if (std.mem.eql(u8, field_name, entry.key)) {
+                const info = @typeInfo(field_type);
 
                 if (info == .int) {
-                    @field(strc.*, field.name) = try std.fmt.parseInt(field.type, entry.value, 10);
+                    @field(strc.*, field_name) = try std.fmt.parseInt(field_type, entry.value, 10);
                 } else if (info == .float) {
-                    @field(strc.*, field.name) = try std.fmt.parseFloat(field.type, entry.value);
+                    @field(strc.*, field_name) = try std.fmt.parseFloat(field_type, entry.value);
                 } else if (info == .pointer and info.pointer.size == .slice) {
                     if (allocator) |alloc| {
-                        @field(strc.*, field.name) = try alloc.dupeZ(u8, entry.value);
+                        @field(strc.*, field_name) = try alloc.dupeSentinel(u8, entry.value, 0);
                     } else {
                         return error.AllocatorCantBeNull;
                     }
-                    //@field(strc, field.name)
+                    //@field(strc, field_name)
                 } else {
                     @compileError("Type not supported");
                 }

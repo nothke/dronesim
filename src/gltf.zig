@@ -78,11 +78,7 @@ pub fn load(alloc: std.mem.Allocator, gltf_buffer: []align(4) const u8) !AssetBl
                 .image = sg.makeImage(.{
                     .width = @intCast(image.width),
                     .height = @intCast(image.height),
-                    .data = init: {
-                        var data = sg.ImageData{};
-                        data.mip_levels[0] = sg.asRange(bytes);
-                        break :init data;
-                    },
+                    .data = sg.asRange(bytes),
                 }),
             },
         });
@@ -293,7 +289,7 @@ pub fn load(alloc: std.mem.Allocator, gltf_buffer: []align(4) const u8) !AssetBl
         var node: Node = .{};
 
         if (gltf_node.name) |name| {
-            node.name = try alloc.dupeZ(u8, name);
+            node.name = try alloc.dupeSentinel(u8, name, 0);
         }
 
         log("Node: '{s}'", .{node.name});
