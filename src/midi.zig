@@ -23,6 +23,8 @@ var sources_len: usize = 0;
 pub var cc_values: [128]u8 = @splat(64);
 pub var last_cc: ?u8 = null;
 pub var last_value: u8 = 0;
+/// Increments on every CC message; lets MIDI learn detect a newly moved control.
+pub var cc_event_count: u32 = 0;
 
 /// Every CC and note received so far, for the input list in the UI.
 pub var cc_seen: [128]bool = @splat(false);
@@ -104,6 +106,7 @@ pub fn poll() void {
                 cc_channel[param] = ev.*.data.control.channel + 1;
                 last_cc = param;
                 last_value = value;
+                cc_event_count +%= 1;
             },
             c.SND_SEQ_EVENT_NOTEON, c.SND_SEQ_EVENT_NOTEOFF => {
                 const note: u8 = ev.*.data.note.note & 0x7f;

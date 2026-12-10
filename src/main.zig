@@ -119,6 +119,27 @@ const MidiBindings = struct {
 
 var midiBindings: MidiBindings = .{};
 
+const midi_axis_names = @typeInfo(MidiBindings).@"struct".field_names;
+
+/// MIDI learn: index into midi_axis_names waiting for a control to move.
+var midiLearnAxis: ?usize = null;
+var midiLearnStartCount: u32 = 0;
+
+fn updateMidiLearn() void {
+    const axis_index = midiLearnAxis orelse return;
+    if (midi.cc_event_count == midiLearnStartCount) return;
+    const cc = midi.last_cc orelse return;
+
+    inline for (midi_axis_names, 0..) |field_name, i| {
+        if (i == axis_index) {
+            @field(midiBindings, field_name).cc = cc;
+            std.log.info("MIDI: bound {s} to CC {}", .{ field_name, cc });
+        }
+    }
+    midiLearnAxis = null;
+    saveBindingsOrLog();
+}
+
 fn midiAxisInput(axis: MidiAxis) f32 {
     const v = axisInput(midi.centered(axis.cc), axis.deadzone);
     return if (axis.invert) -v else v;
@@ -427,6 +448,7 @@ export fn frame() void {
 
     c.Gamepad_processEvents();
     midi.poll();
+    updateMidiLearn();
 
     var yAccel: f32 = keyAxisInput(false, input_state.throttle_up);
     var pitchAccel: f32 = keyAxisInput(input_state.pitch_down, input_state.pitch_up);
@@ -697,7 +719,34 @@ fn midiBoundAxis(cc: u8) ?[]const u8 {
 }
 
 /// Lists every CC and note received so far with its live value, so you can see which id a control uses.
+fn drawMidiBindings(strbuf: []u8) void {
+    ig.igSeparatorText("Bindings");
+
+    inline for (midi_axis_names, 0..) |field_name, i| {
+        const binding = &@field(midiBindings, field_name);
+        const learning = midiLearnAxis == i;
+
+        const text = std.fmt.bufPrintSentinel(strbuf, "{s:<8} CC {}", .{ field_name, binding.cc }, 0) catch unreachable;
+        ig.igText("%s", text.ptr);
+
+        ig.igSameLine();
+        if (learning) {
+            if (ig.igButton("Move a control... (cancel)##learn_" ++ field_name))
+                midiLearnAxis = null;
+        } else if (ig.igButton("Bind##learn_" ++ field_name)) {
+            midiLearnAxis = i;
+            midiLearnStartCount = midi.cc_event_count;
+        }
+
+        ig.igSameLine();
+        if (ig.igCheckbox("Invert##invert_" ++ field_name, &binding.invert))
+            saveBindingsOrLog();
+    }
+}
+
 fn drawMidiInputs(strbuf: []u8) void {
+    drawMidiBindings(strbuf);
+
     ig.igSeparatorText("Controls (CC)");
     ig.igPushItemWidth(110);
     defer ig.igPopItemWidth();
@@ -834,6 +883,43 @@ fn processConfigLine(key: []const u8, value: []const u8) !void {
             }
         }
     }
+}
+
+fn saveBindingsOrLog() void {
+    saveBindings() catch |err| std.log.err("Failed to save " ++ bindingsPath ++ ": {}", .{err});
+}
+
+/// Rewrites bindings.ini from the current gamepad, keyboard and MIDI bindings.
+fn saveBindings() !void {
+    const file = try std.Io.Dir.cwd().createFile(io, bindingsPath, .{});
+    defer file.close(io);
+
+    var buff: [1024]u8 = undefined;
+    var file_writer = file.writer(io, &buff);
+    const w = &file_writer.interface;
+
+    inline for (@typeInfo(AxisBindings).@"struct".field_names) |field_name| {
+        const axis = @field(axisBindings, field_name);
+        try w.print("axis_{s}_id = {}\n", .{ field_name, axis.id });
+        try w.print("axis_{s}_deadzone = {d}\n", .{ field_name, axis.deadzone });
+    }
+    try w.writeAll("\n");
+
+    inline for (@typeInfo(InputMap).@"struct".decl_names) |decl_name| {
+        var name_buff: [32]u8 = undefined;
+        const key_name = std.ascii.lowerString(&name_buff, @tagName(@field(InputMap, decl_name)));
+        try w.print("key_{s} = {s}\n", .{ decl_name, key_name });
+    }
+    try w.writeAll("\n");
+
+    inline for (midi_axis_names) |field_name| {
+        const axis = @field(midiBindings, field_name);
+        try w.print("midi_{s}_cc = {}\n", .{ field_name, axis.cc });
+        try w.print("midi_{s}_deadzone = {d}\n", .{ field_name, axis.deadzone });
+        try w.print("midi_{s}_invert = {}\n", .{ field_name, axis.invert });
+    }
+
+    try w.flush();
 }
 
 fn saveConfig() !void {
