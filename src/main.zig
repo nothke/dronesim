@@ -19,6 +19,7 @@ const zgltf = @import("zgltf");
 const zigimg = @import("zigimg");
 
 const ini = @import("ini.zig");
+const midi = @import("midi.zig");
 const gltf = @import("gltf.zig");
 
 const asset = @import("asset.zig");
@@ -62,7 +63,7 @@ const state = struct {
     var iterationsToNextGamepadPoll: u8 = 0;
     const iterationsToWaitForGamepadPoll = 60;
 
-    var useGamepad = true;
+    var inputSource: InputSource = .gamepad;
 
     var gpa: std.heap.DebugAllocator(.{}) = undefined;
 
@@ -100,6 +101,33 @@ const AxisBindings = struct {
 };
 
 var axisBindings: AxisBindings = .{};
+
+const InputSource = enum { keyboard, gamepad, midi };
+
+const MidiAxis = struct {
+    cc: u8 = 0,
+    deadzone: f32 = 0.05,
+    invert: bool = false,
+};
+
+const MidiBindings = struct {
+    throttle: MidiAxis = .{ .cc = 0 },
+    roll: MidiAxis = .{ .cc = 1 },
+    pitch: MidiAxis = .{ .cc = 2 },
+    yaw: MidiAxis = .{ .cc = 3 },
+};
+
+var midiBindings: MidiBindings = .{};
+
+fn midiAxisInput(axis: MidiAxis) f32 {
+    const v = axisInput(midi.centered(axis.cc), axis.deadzone);
+    return if (axis.invert) -v else v;
+}
+
+fn midiThrottleInput(axis: MidiAxis) f32 {
+    const v = midi.unipolar(axis.cc);
+    return if (axis.invert) 1 - v else v;
+}
 
 var io: std.Io = undefined;
 
@@ -169,6 +197,12 @@ fn initSystems() !void {
     c.Gamepad_deviceRemoveFunc(gamepadOnDeviceDetached, null);
     c.Gamepad_axisMoveFunc(gamepadOnAxisMove, null);
     c.Gamepad_init();
+
+    // MIDI
+
+    midi.init() catch |err| {
+        std.log.warn("MIDI unavailable: {}", .{err});
+    };
 
     // Create debug assets
 
@@ -392,19 +426,27 @@ export fn frame() void {
     state.iterationsToNextGamepadPoll += 1;
 
     c.Gamepad_processEvents();
+    midi.poll();
 
     var yAccel: f32 = keyAxisInput(false, input_state.throttle_up);
     var pitchAccel: f32 = keyAxisInput(input_state.pitch_down, input_state.pitch_up);
     var rollAccel: f32 = keyAxisInput(input_state.roll_left, input_state.roll_right);
     var yawAccel: f32 = keyAxisInput(input_state.yaw_left, input_state.yaw_right);
 
-    if (state.useGamepad) {
-        if (state.attachedGamepad) |gpad| {
+    switch (state.inputSource) {
+        .keyboard => {},
+        .gamepad => if (state.attachedGamepad) |gpad| {
             yAccel = (1 + state.gamepadInputThrottle) * 0.5; // gpad.axisStates[5]
             yawAccel = axisInput(gpad.axisStates[axisBindings.yaw.id], axisBindings.yaw.deadzone);
             rollAccel = axisInput(gpad.axisStates[axisBindings.roll.id], axisBindings.roll.deadzone);
             pitchAccel = axisInput(gpad.axisStates[axisBindings.pitch.id], axisBindings.pitch.deadzone);
-        }
+        },
+        .midi => if (midi.isConnected()) {
+            yAccel = midiThrottleInput(midiBindings.throttle);
+            yawAccel = midiAxisInput(midiBindings.yaw);
+            rollAccel = midiAxisInput(midiBindings.roll);
+            pitchAccel = midiAxisInput(midiBindings.pitch);
+        },
     }
 
     yAccel = std.math.clamp(yAccel, 0, 1);
@@ -513,10 +555,29 @@ export fn frame() void {
         ig.igText("speed kmh: %.2f", speedKmH);
         ig.igText("vert speed kmh: %.2f", vertical_speed_kmh);
 
-        _ = ig.igCheckbox("use gamepad", &state.useGamepad);
+        ig.igText("Input:");
+        inline for (@typeInfo(InputSource).@"enum".field_names) |source_name| {
+            ig.igSameLine();
+            if (ig.igRadioButton(source_name, state.inputSource == @field(InputSource, source_name)))
+                state.inputSource = @field(InputSource, source_name);
+        }
 
         var strbuf = std.mem.zeroes([64]u8);
-        if (state.attachedGamepad) |gpad| {
+        if (state.inputSource == .midi) {
+            if (!midi.enabled) {
+                ig.igText("MIDI: not supported on this platform");
+            } else if (midi.isConnected()) {
+                ig.igText("MIDI: connected");
+            } else {
+                ig.igText("MIDI: not found");
+            }
+
+            if (midi.last_cc) |cc| {
+                ig.igText("Last CC: %d = %d", @as(c_int, cc), @as(c_int, midi.last_value));
+            } else {
+                ig.igText("Last CC: -");
+            }
+        } else if (state.attachedGamepad) |gpad| {
             ig.igText("Device: %s", gpad.description);
 
             for (0..gpad.numAxes) |i| {
@@ -636,6 +697,8 @@ export fn cleanup() void {
     if (!state.break_after_backend_query) {
         std.log.debug("Cleanup!", .{});
 
+        midi.deinit();
+
         asset_block.deinit(state.gpa.allocator());
         _ = state.gpa.deinit();
 
@@ -673,6 +736,24 @@ fn processConfigLine(key: []const u8, value: []const u8) !void {
                             @field(axisBindings, field_name).id = try std.fmt.parseInt(u8, value, 10);
                         } else if (eql(suffix, "deadzone")) {
                             @field(axisBindings, field_name).deadzone = try std.fmt.parseFloat(f32, value);
+                        }
+                    }
+                }
+            }
+        } else if (eql(category, "midi")) {
+            if (find(afterCat, "_")) |axisi| {
+                const actionName = afterCat[0..axisi];
+                const suffix = afterCat[axisi + 1 ..];
+
+                inline for (@typeInfo(MidiBindings).@"struct".field_names) |field_name| {
+                    if (eql(actionName, field_name)) {
+                        const binding = &@field(midiBindings, field_name);
+                        if (eql(suffix, "cc")) {
+                            binding.cc = try std.fmt.parseInt(u7, value, 10);
+                        } else if (eql(suffix, "deadzone")) {
+                            binding.deadzone = try std.fmt.parseFloat(f32, value);
+                        } else if (eql(suffix, "invert")) {
+                            binding.invert = eql(value, "true") or eql(value, "1");
                         }
                     }
                 }
