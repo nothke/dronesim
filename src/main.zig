@@ -108,6 +108,12 @@ const MidiAxis = struct {
     cc: u8 = 0,
     deadzone: f32 = 0.05,
     invert: bool = false,
+    /// For jog wheels / endless encoders that send steps instead of a position.
+    relative: bool = false,
+    /// Axis change per relative step.
+    sensitivity: f32 = 0.02,
+    /// How fast a relative axis returns to center, per second. Not used for throttle.
+    return_speed: f32 = 2.0,
 };
 
 const MidiBindings = struct {
@@ -140,12 +146,46 @@ fn updateMidiLearn() void {
     saveBindingsOrLog();
 }
 
-fn midiAxisInput(axis: MidiAxis) f32 {
+/// Accumulated values of axes in relative mode, indexed like midi_axis_names.
+var midiRelativeValues: [midi_axis_names.len]f32 = @splat(0);
+
+fn midiAxisIndex(comptime name: []const u8) usize {
+    inline for (midi_axis_names, 0..) |field_name, i| {
+        if (comptime std.mem.eql(u8, field_name, name)) return i;
+    }
+    @compileError("unknown MIDI axis " ++ name);
+}
+
+/// Adds this frame's jog steps to a relative axis. Centered axes drift back to 0 at return_speed.
+fn updateMidiRelative(comptime name: []const u8, dt: f32, min: f32, max: f32, returns: bool) f32 {
+    const axis = @field(midiBindings, name);
+    const value = &midiRelativeValues[midiAxisIndex(name)];
+
+    const steps: f32 = @floatFromInt(midi.frame_delta[axis.cc]);
+    const direction: f32 = if (axis.invert) -1 else 1;
+
+    if (steps == 0 and returns) {
+        const step = axis.return_speed * dt;
+        value.* = if (value.* > 0) @max(0, value.* - step) else @min(0, value.* + step);
+    }
+
+    value.* = std.math.clamp(value.* + steps * axis.sensitivity * direction, min, max);
+    return value.*;
+}
+
+fn midiAxisInput(comptime name: []const u8, dt: f32) f32 {
+    const axis = @field(midiBindings, name);
+    if (axis.relative) return updateMidiRelative(name, dt, -1, 1, true);
+
     const v = axisInput(midi.centered(axis.cc), axis.deadzone);
     return if (axis.invert) -v else v;
 }
 
-fn midiThrottleInput(axis: MidiAxis) f32 {
+fn midiThrottleInput(dt: f32) f32 {
+    const axis = midiBindings.throttle;
+    // A relative throttle holds its value so letting go of the wheel doesn't drop the drone
+    if (axis.relative) return updateMidiRelative("throttle", dt, 0, 1, false);
+
     const v = midi.unipolar(axis.cc);
     return if (axis.invert) 1 - v else v;
 }
@@ -464,10 +504,10 @@ export fn frame() void {
             pitchAccel = axisInput(gpad.axisStates[axisBindings.pitch.id], axisBindings.pitch.deadzone);
         },
         .midi => if (midi.isConnected()) {
-            yAccel = midiThrottleInput(midiBindings.throttle);
-            yawAccel = midiAxisInput(midiBindings.yaw);
-            rollAccel = midiAxisInput(midiBindings.roll);
-            pitchAccel = midiAxisInput(midiBindings.pitch);
+            yAccel = midiThrottleInput(dt);
+            yawAccel = midiAxisInput("yaw", dt);
+            rollAccel = midiAxisInput("roll", dt);
+            pitchAccel = midiAxisInput("pitch", dt);
         },
     }
 
@@ -570,7 +610,7 @@ export fn frame() void {
     {
         // #GUI
         var b = true;
-        ig.igSetNextWindowSize(.{ .x = 300, .y = 0 }, 0);
+        ig.igSetNextWindowSize(.{ .x = 380, .y = 0 }, 0);
         _ = ig.igBegin("window", &b, 0);
         defer ig.igEnd();
 
@@ -739,8 +779,29 @@ fn drawMidiBindings(strbuf: []u8) void {
         }
 
         ig.igSameLine();
-        if (ig.igCheckbox("Invert##invert_" ++ field_name, &binding.invert))
+        if (ig.igCheckbox("Inv##invert_" ++ field_name, &binding.invert))
             saveBindingsOrLog();
+
+        ig.igSameLine();
+        if (ig.igCheckbox("Rel##relative_" ++ field_name, &binding.relative)) {
+            midiRelativeValues[i] = 0;
+            saveBindingsOrLog();
+        }
+
+        if (binding.relative) {
+            ig.igIndent();
+            defer ig.igUnindent();
+            ig.igPushItemWidth(120);
+            defer ig.igPopItemWidth();
+
+            _ = ig.igSliderFloat("sensitivity##sens_" ++ field_name, &binding.sensitivity, 0.001, 0.2);
+            if (ig.igIsItemDeactivatedAfterEdit()) saveBindingsOrLog();
+
+            if (!std.mem.eql(u8, field_name, "throttle")) {
+                _ = ig.igSliderFloat("return /s##ret_" ++ field_name, &binding.return_speed, 0, 10);
+                if (ig.igIsItemDeactivatedAfterEdit()) saveBindingsOrLog();
+            }
+        }
     }
 }
 
@@ -854,6 +915,12 @@ fn processConfigLine(key: []const u8, value: []const u8) !void {
                             binding.deadzone = try std.fmt.parseFloat(f32, value);
                         } else if (eql(suffix, "invert")) {
                             binding.invert = eql(value, "true") or eql(value, "1");
+                        } else if (eql(suffix, "relative")) {
+                            binding.relative = eql(value, "true") or eql(value, "1");
+                        } else if (eql(suffix, "sensitivity")) {
+                            binding.sensitivity = try std.fmt.parseFloat(f32, value);
+                        } else if (eql(suffix, "return_speed")) {
+                            binding.return_speed = try std.fmt.parseFloat(f32, value);
                         }
                     }
                 }
@@ -917,6 +984,9 @@ fn saveBindings() !void {
         try w.print("midi_{s}_cc = {}\n", .{ field_name, axis.cc });
         try w.print("midi_{s}_deadzone = {d}\n", .{ field_name, axis.deadzone });
         try w.print("midi_{s}_invert = {}\n", .{ field_name, axis.invert });
+        try w.print("midi_{s}_relative = {}\n", .{ field_name, axis.relative });
+        try w.print("midi_{s}_sensitivity = {d}\n", .{ field_name, axis.sensitivity });
+        try w.print("midi_{s}_return_speed = {d}\n", .{ field_name, axis.return_speed });
     }
 
     try w.flush();

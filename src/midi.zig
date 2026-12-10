@@ -26,6 +26,15 @@ pub var last_value: u8 = 0;
 /// Increments on every CC message; lets MIDI learn detect a newly moved control.
 pub var cc_event_count: u32 = 0;
 
+/// Relative steps received this frame per CC, for endless encoders and jog wheels.
+/// Values 1..63 count as +1..+63 (clockwise), 65..127 as -63..-1 (counter-clockwise).
+pub var frame_delta: [128]i32 = @splat(0);
+
+pub fn relativeSteps(value: u8) i32 {
+    if (value == 0 or value == 64) return 0;
+    return if (value < 64) @as(i32, value) else @as(i32, value) - 128;
+}
+
 /// Every CC and note received so far, for the input list in the UI.
 pub var cc_seen: [128]bool = @splat(false);
 /// MIDI channel (1-16) of the last message for each CC.
@@ -91,6 +100,8 @@ pub fn poll() void {
     if (!enabled) return;
     const handle = seq orelse return;
 
+    frame_delta = @splat(0);
+
     while (true) {
         var ev: [*c]c.snd_seq_event_t = null;
         const res = c.snd_seq_event_input(handle, &ev);
@@ -102,6 +113,7 @@ pub fn poll() void {
                 const param: u8 = @intCast(ev.*.data.control.param & 0x7f);
                 const value: u8 = @intCast(std.math.clamp(ev.*.data.control.value, 0, 127));
                 cc_values[param] = value;
+                frame_delta[param] += relativeSteps(value);
                 cc_seen[param] = true;
                 cc_channel[param] = ev.*.data.control.channel + 1;
                 last_cc = param;
