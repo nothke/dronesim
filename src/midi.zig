@@ -24,6 +24,16 @@ pub var cc_values: [128]u8 = @splat(64);
 pub var last_cc: ?u8 = null;
 pub var last_value: u8 = 0;
 
+/// Every CC and note received so far, for the input list in the UI.
+pub var cc_seen: [128]bool = @splat(false);
+/// MIDI channel (1-16) of the last message for each CC.
+pub var cc_channel: [128]u8 = @splat(0);
+pub var note_seen: [128]bool = @splat(false);
+/// Velocity while held, 0 when released.
+pub var note_values: [128]u8 = @splat(0);
+pub var note_channel: [128]u8 = @splat(0);
+pub var last_note: ?u8 = null;
+
 pub fn isConnected() bool {
     return sources_len > 0;
 }
@@ -90,8 +100,18 @@ pub fn poll() void {
                 const param: u8 = @intCast(ev.*.data.control.param & 0x7f);
                 const value: u8 = @intCast(std.math.clamp(ev.*.data.control.value, 0, 127));
                 cc_values[param] = value;
+                cc_seen[param] = true;
+                cc_channel[param] = ev.*.data.control.channel + 1;
                 last_cc = param;
                 last_value = value;
+            },
+            c.SND_SEQ_EVENT_NOTEON, c.SND_SEQ_EVENT_NOTEOFF => {
+                const note: u8 = ev.*.data.note.note & 0x7f;
+                // NOTEON with velocity 0 is a release too
+                note_values[note] = if (ev.*.type == c.SND_SEQ_EVENT_NOTEON) ev.*.data.note.velocity else 0;
+                note_seen[note] = true;
+                note_channel[note] = ev.*.data.note.channel + 1;
+                last_note = note;
             },
             c.SND_SEQ_EVENT_PORT_START => {
                 const addr = ev.*.data.addr;

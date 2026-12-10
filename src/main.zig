@@ -572,11 +572,7 @@ export fn frame() void {
                 ig.igText("MIDI: not found");
             }
 
-            if (midi.last_cc) |cc| {
-                ig.igText("Last CC: %d = %d", @as(c_int, cc), @as(c_int, midi.last_value));
-            } else {
-                ig.igText("Last CC: -");
-            }
+            drawMidiInputs(&strbuf);
         } else if (state.attachedGamepad) |gpad| {
             ig.igText("Device: %s", gpad.description);
 
@@ -690,6 +686,61 @@ export fn input(event: ?*const sapp.Event) void {
 
     if (input_state.exit)
         sapp.requestQuit();
+}
+
+/// Returns the name of the axis bound to this CC, or null.
+fn midiBoundAxis(cc: u8) ?[]const u8 {
+    inline for (@typeInfo(MidiBindings).@"struct".field_names) |field_name| {
+        if (@field(midiBindings, field_name).cc == cc) return field_name;
+    }
+    return null;
+}
+
+/// Lists every CC and note received so far with its live value, so you can see which id a control uses.
+fn drawMidiInputs(strbuf: []u8) void {
+    ig.igSeparatorText("Controls (CC)");
+    ig.igPushItemWidth(110);
+    defer ig.igPopItemWidth();
+
+    var any_cc = false;
+    for (0..128) |i| {
+        if (!midi.cc_seen[i]) continue;
+        any_cc = true;
+
+        const cc: u8 = @intCast(i);
+        const is_last = midi.last_cc == cc;
+        const label = std.fmt.bufPrintSentinel(strbuf, "{s}CC {} ch {}{s}{s}##cc{}", .{
+            if (is_last) "> " else "  ",
+            cc,
+            midi.cc_channel[i],
+            if (midiBoundAxis(cc) != null) " -> " else "",
+            midiBoundAxis(cc) orelse "",
+            cc,
+        }, 0) catch continue;
+
+        var value: c_int = midi.cc_values[i];
+        _ = ig.igSliderInt(label.ptr, &value, 0, 127);
+    }
+    if (!any_cc) ig.igTextDisabled("Move a fader or knob...");
+
+    ig.igSeparatorText("Buttons (notes)");
+
+    var any_note = false;
+    for (0..128) |i| {
+        if (!midi.note_seen[i]) continue;
+        any_note = true;
+
+        const note: u8 = @intCast(i);
+        const label = std.fmt.bufPrintSentinel(strbuf, "{s}Note {} ch {}: {s}", .{
+            if (midi.last_note == note) "> " else "  ",
+            note,
+            midi.note_channel[i],
+            if (midi.note_values[i] > 0) "down" else "up",
+        }, 0) catch continue;
+
+        ig.igText("%s", label.ptr);
+    }
+    if (!any_note) ig.igTextDisabled("Press a button...");
 }
 
 // MARK: cleanup()
